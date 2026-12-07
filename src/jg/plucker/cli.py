@@ -410,7 +410,7 @@ def li_params():
             f"?keywords={quote(query)}"
             f"&location={quote(location)}"
             f"&geoId={geo_id}"
-            f"&f_TPR=r86400"  # last 24 hours
+            f"&f_TPR=r604800"  # last 7 days
             f"&position=1"
             f"&pageNum=0"
         )
