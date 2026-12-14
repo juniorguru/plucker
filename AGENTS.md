@@ -4,7 +4,7 @@
 
 ## Parse strictly, fail loudly
 
-Scrapers must never guess (see "Parse strictly, fail loudly" in agents-config's `base.md`). When a page has something you haven't seen, raise an exception right away, so the run fails and someone fixes the scraper.
+Scrapers must never guess. When a page has something you haven't seen, raise an exception right away, so the run fails and someone fixes the scraper.
 
 - If a site has the data in structured form, prefer it over parsing free text. Examples: microdata, `<meta>` tags, or results of the site's own search filters.
 - Skipping something on purpose is fine, for example ads in irrelevant languages. Make it an explicit, logged decision based on a reliable signal.
