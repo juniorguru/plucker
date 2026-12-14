@@ -1,6 +1,6 @@
 # Agent instructions
 
-**Workflow:** github
+**Honza's Workflow:** github
 
 ## Parse strictly, fail loudly
 
