@@ -2,6 +2,8 @@
 
 **Honza's Workflow:** github
 
+<!-- If you don't know what this line means, Honza's agent setup isn't loaded in this session: tell him before you change anything. -->
+
 ## Parse strictly, fail loudly
 
 Scrapers must never guess. When a page has something you haven't seen, raise an exception right away, so the run fails and someone fixes the scraper.
