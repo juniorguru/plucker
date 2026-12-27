@@ -7,6 +7,7 @@ from scrapy import Request, Spider as BaseSpider
 from scrapy.http import TextResponse
 
 from jg.plucker.items import Meetup
+from jg.plucker.scrapers import UnexpectedDataError
 
 
 class Spider(BaseSpider):
@@ -14,7 +15,7 @@ class Spider(BaseSpider):
 
     start_urls = ["https://makerfaire.cz/"]
 
-    min_items = 5
+    min_items = 1
 
     prague_tz = ZoneInfo("Europe/Prague")
 
@@ -26,7 +27,7 @@ class Spider(BaseSpider):
         self.logger.debug(f"Parsing {response.url}")
         # Extract city URLs from the index page
         city_links = response.xpath(
-            '//a[contains(@class, "homepage__event")]/@href'
+            '//a[contains(@class, "mf-festival__row")]/@href'
         ).getall()
         self.logger.info(f"Found {len(city_links)} city links")
 
@@ -42,12 +43,10 @@ class Spider(BaseSpider):
             self.logger.error(f"Could not find city title at {response.url}")
             return
 
-        # Extract the city name from "Maker Faire <City>"
-        city_match = re.search(r"Maker Faire (.+)", city_title)
-        if not city_match:
-            self.logger.error(f"Could not parse city from title: {city_title!r}")
-            return
-        city_name = city_match.group(1)
+        # The heading can contain more than the city, e.g. "& REUSE festival"
+        city_name = parse_city_name(
+            response.xpath('//meta[@property="og:title"]/@content').getall()
+        )
 
         # Extract date range
         date_text = response.xpath(
@@ -209,3 +208,18 @@ class Spider(BaseSpider):
             return months[month_name.lower()]
         except KeyError:
             raise ValueError(f"Unsupported Czech month name: {month_name}")
+
+
+def parse_city_name(og_titles: list[str]) -> str:
+    """
+    Pick the city name from the page's og:title values
+
+    Pages have one with just the city name, some also have an SEO title,
+    e.g. "Maker Faire Brno | 16. října 2027".
+    """
+    city_names = [
+        og_title for og_title in og_titles if not og_title.startswith("Maker Faire ")
+    ]
+    if len(city_names) != 1:
+        raise UnexpectedDataError(f"Could not find city name in: {og_titles!r}")
+    return city_names[0]

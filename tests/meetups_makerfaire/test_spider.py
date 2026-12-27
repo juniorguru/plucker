@@ -6,7 +6,8 @@ import pytest
 from scrapy.http.response.html import HtmlResponse
 
 from jg.plucker.items import Meetup
-from jg.plucker.meetups_makerfaire.spider import Spider
+from jg.plucker.meetups_makerfaire.spider import Spider, parse_city_name
+from jg.plucker.scrapers import UnexpectedDataError
 
 
 FIXTURES_DIR = Path(__file__).parent
@@ -20,13 +21,13 @@ def test_parse_index():
     )
     requests = list(Spider().parse(response))
 
-    assert len(requests) > 0
-
-    urls = [str(req.url) for req in requests]
-
-    assert any("brno" in url for url in urls)
-    assert any("ostrava" in url for url in urls)
-    assert any("rychnov-nad-kneznou" in url for url in urls)
+    assert [request.url for request in requests] == [
+        "https://makerfaire.cz/rychnov-nad-kneznou/",
+        "https://makerfaire.cz/praha/",
+        "https://makerfaire.cz/vrchlabi/",
+        "https://makerfaire.cz/mlada-boleslav/",
+        "https://makerfaire.cz/ceske-budejovice/",
+    ]
 
 
 def test_parse_multi_day_event():
@@ -167,6 +168,49 @@ def test_parse_complicated_location():
     assert meetup["ends_at"] == datetime(
         2026, 10, 3, 18, 0, tzinfo=ZoneInfo("Europe/Prague")
     )
+
+
+def test_parse_heading_with_suffix():
+    """Test that extra text in the heading doesn't leak to the location"""
+    response = HtmlResponse(
+        "https://makerfaire.cz/ceske-budejovice/",
+        body=Path(FIXTURES_DIR / "detail-heading-suffix.html").read_bytes(),
+    )
+    meetups = list(Spider().parse_city(response))
+
+    assert len(meetups) == 1
+    assert meetups[0]["title"] == "Maker Faire České Budějovice & REUSE festival"
+    assert (
+        meetups[0]["location"]
+        == "Národní pavilon Z\u00a0– Výstaviště České Budějovice, České Budějovice"
+    )
+    assert meetups[0]["starts_at"] == datetime(
+        2027, 10, 2, 8, 0, tzinfo=ZoneInfo("Europe/Prague")
+    )
+
+
+@pytest.mark.parametrize(
+    "og_titles",
+    [
+        ["Brno"],
+        ["Maker Faire Brno | 16. října 2027", "Brno"],
+    ],
+)
+def test_parse_city_name(og_titles: list[str]):
+    assert parse_city_name(og_titles) == "Brno"
+
+
+@pytest.mark.parametrize(
+    "og_titles",
+    [
+        [],
+        ["Maker Faire Brno | 16. října 2027"],
+        ["Brno", "Ostrava"],
+    ],
+)
+def test_parse_city_name_unexpected(og_titles: list[str]):
+    with pytest.raises(UnexpectedDataError, match="city name"):
+        parse_city_name(og_titles)
 
 
 def test_parse_time_with_em_dash():
