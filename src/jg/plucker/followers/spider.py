@@ -32,6 +32,10 @@ IG_DESCRIPTION_RES = [
     re.compile(r"^Počet sledujících: (\d+), "),  # Czech
 ]
 
+LINKEDIN_CARD_RE = re.compile(
+    r"(\d{1,3}(?:,\d{3})*) (?:followers|sledujících uživatelů)"
+)
+
 LINKEDIN_FOLLOW_TYPES = (
     "http://schema.org/FollowAction",
     "https://schema.org/FollowAction",
@@ -144,13 +148,10 @@ class Spider(BaseSpider):
         texts = response.css(
             ".public-post-author-card__followers::text, .base-main-feed-card__entity-lockup p::text"
         ).getall()
-        for text in texts:
-            self.logger.info(f"Parsing text: {text!r}")
-            try:
-                count = int(re.sub(r"\D", "", text))
-                return Followers(date=self.today, name=name, count=count)
-            except ValueError:
-                self.logger.debug(f"Could not parse text: {text!r}")
+        self.logger.info(f"Parsing texts: {texts!r}")
+        count = parse_linkedin_cards(texts)
+        if count is not None:
+            return Followers(date=self.today, name=name, count=count)
         raise ValueError("Could not find followers count:\n\n" + response.text)
 
     def profile_request(
@@ -249,6 +250,19 @@ def parse_linkedin_statistic(statistic: dict | list[dict]) -> int:
     ):
         raise UnexpectedDataError(f"Unexpected LinkedIn statistic: {statistic!r}")
     return counters[0]["userInteractionCount"]
+
+
+def parse_linkedin_cards(texts: list[str]) -> int | None:
+    """
+    Parse followers count from texts of LinkedIn's author cards
+
+    The texts include the author's headline, which can contain any numbers.
+    """
+    matches = [LINKEDIN_CARD_RE.fullmatch(text.strip()) for text in texts]
+    counts = {int(match[1].replace(",", "")) for match in matches if match}
+    if len(counts) > 1:
+        raise UnexpectedDataError(f"Conflicting LinkedIn followers counts: {texts!r}")
+    return counts.pop() if counts else None
 
 
 def is_login_redirect(urls: list[str]) -> bool:

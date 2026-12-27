@@ -14,6 +14,7 @@ from jg.plucker.followers.spider import (
     is_login_redirect,
     parse_facebook_description,
     parse_instagram_description,
+    parse_linkedin_cards,
     parse_linkedin_statistic,
 )
 from jg.plucker.scrapers import UnexpectedDataError, get_actor_settings
@@ -317,3 +318,23 @@ def test_parse_linkedin_statistic(statistic: dict | list[dict], expected: int):
 def test_parse_linkedin_statistic_unexpected(statistic: dict | list[dict]):
     with pytest.raises(UnexpectedDataError, match="LinkedIn"):
         parse_linkedin_statistic(statistic)
+
+
+@pytest.mark.parametrize(
+    "texts, expected",
+    [
+        (["\n", "  935 followers\n  ", "\n  935 followers\n"], 935),
+        (["\n", "  935 sledujících uživatelů\n  "], 935),
+        (["Tvořím junior.guru", "4,263 followers"], 4263),
+        (["10 let pomáhám juniorům", "4,263 followers"], 4263),
+        (["10 let pomáhám juniorům"], None),
+        ([], None),
+    ],
+)
+def test_parse_linkedin_cards(texts: list[str], expected: int | None):
+    assert parse_linkedin_cards(texts) == expected
+
+
+def test_parse_linkedin_cards_conflicting():
+    with pytest.raises(UnexpectedDataError, match="LinkedIn"):
+        parse_linkedin_cards(["935 followers", "4,263 followers"])
