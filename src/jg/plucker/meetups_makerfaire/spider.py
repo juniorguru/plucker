@@ -10,6 +10,19 @@ from jg.plucker.items import Meetup
 from jg.plucker.scrapers import UnexpectedDataError
 
 
+HoursT = tuple[time, time]
+
+
+HOURS_RE = re.compile(r"(\d{1,2}):(\d{2})\s*[–—-]\s*(\d{1,2}):(\d{2})")
+
+WEEKDAY_HOURS_RE = re.compile(r"(\w+) (\d{1,2})[–-](\d{1,2})")
+
+WEEKDAYS = {"SO": 5, "NE": 6}
+
+# The site puts this in the same kind of element as the hours
+FREE_ENTRY_TEXT = "vstup zdarma"
+
+
 class Spider(BaseSpider):
     name = "meetups-makerfaire"
 
@@ -70,33 +83,25 @@ class Spider(BaseSpider):
         # Full location includes both venue and city
         location = f"{address_text}, {city_name}"
 
-        # Extract time if available
-        time_text_nodes = response.xpath(
+        time_texts = response.xpath(
             '//div[contains(@class, "city-hero__time")]/text()'
         ).getall()
-        time_text = next(
-            (text.strip() for text in time_text_nodes if ":" in text),
-            None,
-        )
 
         # Parse dates and create meetup items
         yield from self.parse_dates(
-            date_text, time_text, city_title, location, response.url
+            date_text, time_texts, city_title, location, response.url
         )
 
     def parse_dates(
         self,
         date_text: str,
-        time_text: str | None,
+        time_texts: list[str],
         title: str,
         location: str,
         source_url: str,
     ) -> Generator[Meetup]:
         """Parse date text and create meetup items for each day."""
-        self.logger.debug(f"Parsing dates: {date_text}, time: {time_text}")
-
-        # Parse time if available
-        start_time, end_time = self.parse_time(time_text)
+        self.logger.debug(f"Parsing dates: {date_text}, times: {time_texts}")
 
         # Parse date - split into parts: day(s), month, year
         # Format examples: "17.–18. října 2026", "23. května 2026", "19. dubna 2026"
@@ -108,8 +113,10 @@ class Spider(BaseSpider):
             year = int(single_date_match.group(3))
             month = self.parse_czech_month(month_name)
 
+            event_date = date(year, month, day)
+            hours = parse_hours(time_texts, [event_date])
             yield self.create_meetup(
-                title, location, source_url, year, month, day, start_time, end_time
+                title, location, source_url, event_date, hours.get(event_date)
             )
             return
 
@@ -124,63 +131,37 @@ class Spider(BaseSpider):
             month = self.parse_czech_month(month_name)
 
             # Create events for each day
-            for day_num in range(start_day, end_day + 1):
-                day_index = day_num - start_day + 1
-                day_title = f"{title} ({day_index}. den)"
-
+            days = [date(year, month, day) for day in range(start_day, end_day + 1)]
+            hours = parse_hours(time_texts, days)
+            for day_index, event_date in enumerate(days, start=1):
                 yield self.create_meetup(
-                    day_title,
+                    f"{title} ({day_index}. den)",
                     location,
                     source_url,
-                    year,
-                    month,
-                    day_num,
-                    start_time,
-                    end_time,
+                    event_date,
+                    hours.get(event_date),
                 )
             return
 
         raise ValueError(f"Could not parse date: {date_text}")
-
-    def parse_time(self, time_text: str | None) -> tuple[time | None, time | None]:
-        """Parse time text (format: "10:00–17:00" or "10:00 - 17:00")."""
-        if not time_text:
-            return None, None
-
-        time_match = re.search(
-            r"(\d{1,2}):(\d{2})\s*[–\u2013\u2014-]\s*(\d{1,2}):(\d{2})", time_text
-        )
-        if time_match:
-            start_time = time(int(time_match.group(1)), int(time_match.group(2)))
-            end_time = time(int(time_match.group(3)), int(time_match.group(4)))
-            return start_time, end_time
-
-        raise ValueError(f"Could not parse time: {time_text}")
 
     def create_meetup(
         self,
         title: str,
         location: str,
         source_url: str,
-        year: int,
-        month: int,
-        day: int,
-        start_time: time | None,
-        end_time: time | None,
+        event_date: date,
+        hours: HoursT | None,
     ) -> Meetup:
         """Create a meetup item with the given parameters."""
-        event_date = date(year, month, day)
+        start_time, end_time = hours or (self.default_start_time, self.default_end_time)
         self.logger.info(f"Event: {title} ({event_date})")
         return Meetup(
             title=title,
             url=source_url,
             description=None,
-            starts_at=datetime.combine(
-                event_date, start_time or self.default_start_time, tzinfo=self.prague_tz
-            ),
-            ends_at=datetime.combine(
-                event_date, end_time or self.default_end_time, tzinfo=self.prague_tz
-            ),
+            starts_at=datetime.combine(event_date, start_time, tzinfo=self.prague_tz),
+            ends_at=datetime.combine(event_date, end_time, tzinfo=self.prague_tz),
             location=location,
             source_url=source_url,
             series_name="Maker Faire",
@@ -223,3 +204,37 @@ def parse_city_name(og_titles: list[str]) -> str:
     if len(city_names) != 1:
         raise UnexpectedDataError(f"Could not find city name in: {og_titles!r}")
     return city_names[0]
+
+
+def parse_hours(time_texts: list[str], days: list[date]) -> dict[date, HoursT]:
+    """
+    Find out opening hours for each of the days
+
+    The hours are either the same for all days, e.g. "10:00–17:00", or given
+    by weekday, e.g. "SO 10–18, NE 10-16". Returns an empty dict if there are none.
+    """
+    texts = [text.strip() for text in time_texts]
+    texts = [text for text in texts if text and text != FREE_ENTRY_TEXT]
+    if not texts:
+        return {}
+    if len(texts) > 1:
+        raise UnexpectedDataError(f"Found more than one text with hours: {texts!r}")
+    text = texts[0]
+
+    if match := HOURS_RE.fullmatch(text):
+        start_hour, start_minute, end_hour, end_minute = map(int, match.groups())
+        hours = (time(start_hour, start_minute), time(end_hour, end_minute))
+        return dict.fromkeys(days, hours)
+
+    hours_by_weekday: dict[int, HoursT] = {}
+    for part in text.split(", "):
+        match = WEEKDAY_HOURS_RE.fullmatch(part)
+        if not match or match[1] not in WEEKDAYS:
+            raise UnexpectedDataError(f"Could not parse hours: {text!r}")
+        weekday = WEEKDAYS[match[1]]
+        if weekday in hours_by_weekday:
+            raise UnexpectedDataError(f"Repeated weekday in hours: {text!r}")
+        hours_by_weekday[weekday] = (time(int(match[2])), time(int(match[3])))
+    if sorted(hours_by_weekday) != sorted(day.weekday() for day in days):
+        raise UnexpectedDataError(f"Days {days!r} don't match hours: {text!r}")
+    return {day: hours_by_weekday[day.weekday()] for day in days}

@@ -1,4 +1,4 @@
-from datetime import datetime, time
+from datetime import date, datetime, time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -6,7 +6,11 @@ import pytest
 from scrapy.http.response.html import HtmlResponse
 
 from jg.plucker.items import Meetup
-from jg.plucker.meetups_makerfaire.spider import Spider, parse_city_name
+from jg.plucker.meetups_makerfaire.spider import (
+    Spider,
+    parse_city_name,
+    parse_hours,
+)
 from jg.plucker.scrapers import UnexpectedDataError
 
 
@@ -213,62 +217,84 @@ def test_parse_city_name_unexpected(og_titles: list[str]):
         parse_city_name(og_titles)
 
 
-def test_parse_time_with_em_dash():
-    """Test parse_time with em dash (—)."""
-    spider = Spider()
-    start, end = spider.parse_time("10:00—17:00")
+def test_parse_weekday_hours():
+    """Test parsing detail page with different hours for each day (Prague)"""
+    response = HtmlResponse(
+        "https://makerfaire.cz/praha/",
+        body=Path(FIXTURES_DIR / "detail-weekday-hours.html").read_bytes(),
+    )
+    meetups = list(Spider().parse_city(response))
 
-    assert start == time(10, 0)
-    assert end == time(17, 0)
-
-
-def test_parse_time_with_en_dash():
-    """Test parse_time with en dash (–)."""
-    spider = Spider()
-    start, end = spider.parse_time("10:00–17:00")
-
-    assert start == time(10, 0)
-    assert end == time(17, 0)
-
-
-def test_parse_time_with_hyphen():
-    """Test parse_time with regular hyphen (-)."""
-    spider = Spider()
-    start, end = spider.parse_time("10:00-17:00")
-
-    assert start == time(10, 0)
-    assert end == time(17, 0)
+    assert [
+        (meetup["title"], meetup["starts_at"], meetup["ends_at"]) for meetup in meetups
+    ] == [
+        (
+            "Maker Faire Prague (1. den)",
+            datetime(2027, 5, 22, 10, 0, tzinfo=ZoneInfo("Europe/Prague")),
+            datetime(2027, 5, 22, 18, 0, tzinfo=ZoneInfo("Europe/Prague")),
+        ),
+        (
+            "Maker Faire Prague (2. den)",
+            datetime(2027, 5, 23, 10, 0, tzinfo=ZoneInfo("Europe/Prague")),
+            datetime(2027, 5, 23, 16, 0, tzinfo=ZoneInfo("Europe/Prague")),
+        ),
+    ]
 
 
-def test_parse_time_with_spaces():
-    """Test parse_time with spaces around dash."""
-    spider = Spider()
-    start, end = spider.parse_time("10:00 – 17:00")
-    assert start == time(10, 0)
-    assert end == time(17, 0)
+SATURDAY = date(2027, 5, 22)
+
+SUNDAY = date(2027, 5, 23)
 
 
-def test_parse_time_without_spaces():
-    """Test parse_time without spaces around dash."""
-    spider = Spider()
-    start, end = spider.parse_time("10:00–17:00")
-
-    assert start == time(10, 0)
-    assert end == time(17, 0)
-
-
-def test_parse_time_with_none():
-    """Test parse_time with None input."""
-    spider = Spider()
-    start, end = spider.parse_time(None)
-
-    assert start is None
-    assert end is None
+@pytest.mark.parametrize(
+    "time_text",
+    [
+        "10:00—17:00",  # em dash
+        "10:00–17:00",  # en dash
+        "10:00-17:00",  # hyphen
+        "10:00 – 17:00",
+    ],
+)
+def test_parse_hours_same_for_all_days(time_text: str):
+    assert parse_hours([time_text], [SATURDAY, SUNDAY]) == {
+        SATURDAY: (time(10, 0), time(17, 0)),
+        SUNDAY: (time(10, 0), time(17, 0)),
+    }
 
 
-def test_parse_time_invalid():
-    """Test parse_time with invalid input raises ValueError."""
-    spider = Spider()
+def test_parse_hours_by_weekday():
+    assert parse_hours(["SO 10–18, NE 10-16"], [SATURDAY, SUNDAY]) == {
+        SATURDAY: (time(10, 0), time(18, 0)),
+        SUNDAY: (time(10, 0), time(16, 0)),
+    }
 
-    with pytest.raises(ValueError, match="Could not parse time"):
-        spider.parse_time("invalid time format")
+
+def test_parse_hours_ignores_free_entry():
+    assert parse_hours(["10:00–17:00", "vstup zdarma"], [SATURDAY]) == {
+        SATURDAY: (time(10, 0), time(17, 0)),
+    }
+
+
+@pytest.mark.parametrize("time_texts", [[], ["vstup zdarma"]])
+def test_parse_hours_missing(time_texts: list[str]):
+    assert parse_hours(time_texts, [SATURDAY]) == {}
+
+
+@pytest.mark.parametrize(
+    "time_texts, days",
+    [
+        pytest.param(["invalid"], [SATURDAY], id="unknown text"),
+        pytest.param(["od 10:00–17:00"], [SATURDAY], id="extra text"),
+        pytest.param(
+            ["SO 10:00–18:00, NE 10:00–16:00"], [SATURDAY, SUNDAY], id="unseen format"
+        ),
+        pytest.param(["10:00–17:00", "9:00–12:00"], [SATURDAY], id="two hours"),
+        pytest.param(["SO 10–18"], [SATURDAY, SUNDAY], id="day without hours"),
+        pytest.param(["SO 10–18, NE 10-16"], [SATURDAY], id="hours without day"),
+        pytest.param(["SO 10–18, SO 10-16"], [SATURDAY], id="repeated weekday"),
+        pytest.param(["PÁ 10–18"], [date(2027, 5, 21)], id="unseen weekday"),
+    ],
+)
+def test_parse_hours_unexpected(time_texts: list[str], days: list[date]):
+    with pytest.raises(UnexpectedDataError, match="hours"):
+        parse_hours(time_texts, days)
