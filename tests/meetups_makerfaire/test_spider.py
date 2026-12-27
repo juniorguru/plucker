@@ -9,6 +9,7 @@ from jg.plucker.items import Meetup
 from jg.plucker.meetups_makerfaire.spider import (
     Spider,
     parse_city_name,
+    parse_days,
     parse_hours,
 )
 from jg.plucker.scrapers import UnexpectedDataError
@@ -241,6 +242,36 @@ def test_parse_weekday_hours():
     ]
 
 
+@pytest.mark.parametrize(
+    "date_text, expected",
+    [
+        ("23. května 2026", [date(2026, 5, 23)]),
+        ("2.\u00a0října 2027", [date(2027, 10, 2)]),
+        ("17.–18. října 2026", [date(2026, 10, 17), date(2026, 10, 18)]),
+        ("22.–23.\u00a0května 2027", [date(2027, 5, 22), date(2027, 5, 23)]),
+    ],
+)
+def test_parse_days(date_text: str, expected: list[date]):
+    assert parse_days(date_text) == expected
+
+
+@pytest.mark.parametrize(
+    "date_text",
+    [
+        "",
+        "května 2026",
+        "23. květen 2026",
+        "23. května",
+        "23. května 2026 a 24. května 2026",
+        "18.–17. října 2026",
+        "31. května – 1. června 2026",
+    ],
+)
+def test_parse_days_unexpected(date_text: str):
+    with pytest.raises(UnexpectedDataError, match="date"):
+        parse_days(date_text)
+
+
 SATURDAY = date(2027, 5, 22)
 
 SUNDAY = date(2027, 5, 23)
@@ -249,10 +280,8 @@ SUNDAY = date(2027, 5, 23)
 @pytest.mark.parametrize(
     "time_text",
     [
-        "10:00—17:00",  # em dash
         "10:00–17:00",  # en dash
         "10:00-17:00",  # hyphen
-        "10:00 – 17:00",
     ],
 )
 def test_parse_hours_same_for_all_days(time_text: str):
@@ -284,6 +313,8 @@ def test_parse_hours_missing(time_texts: list[str]):
     "time_texts, days",
     [
         pytest.param(["invalid"], [SATURDAY], id="unknown text"),
+        pytest.param(["10:00—17:00"], [SATURDAY], id="em dash"),
+        pytest.param(["10:00 – 17:00"], [SATURDAY], id="spaces"),
         pytest.param(["od 10:00–17:00"], [SATURDAY], id="extra text"),
         pytest.param(
             ["SO 10:00–18:00, NE 10:00–16:00"], [SATURDAY, SUNDAY], id="unseen format"

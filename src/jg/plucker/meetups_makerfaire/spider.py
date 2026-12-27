@@ -13,7 +13,24 @@ from jg.plucker.scrapers import UnexpectedDataError
 HoursT = tuple[time, time]
 
 
-HOURS_RE = re.compile(r"(\d{1,2}):(\d{2})\s*[–—-]\s*(\d{1,2}):(\d{2})")
+DATE_RE = re.compile(r"(\d{1,2})\.(?:–(\d{1,2})\.)?\s+(\w+)\s+(\d{4})")
+
+MONTHS = {
+    "ledna": 1,
+    "února": 2,
+    "března": 3,
+    "dubna": 4,
+    "května": 5,
+    "června": 6,
+    "července": 7,
+    "srpna": 8,
+    "září": 9,
+    "října": 10,
+    "listopadu": 11,
+    "prosince": 12,
+}
+
+HOURS_RE = re.compile(r"(\d{1,2}):(\d{2})[–-](\d{1,2}):(\d{2})")
 
 WEEKDAY_HOURS_RE = re.compile(r"(\w+) (\d{1,2})[–-](\d{1,2})")
 
@@ -87,63 +104,12 @@ class Spider(BaseSpider):
             '//div[contains(@class, "city-hero__time")]/text()'
         ).getall()
 
-        # Parse dates and create meetup items
-        yield from self.parse_dates(
-            date_text, time_texts, city_title, location, response.url
-        )
-
-    def parse_dates(
-        self,
-        date_text: str,
-        time_texts: list[str],
-        title: str,
-        location: str,
-        source_url: str,
-    ) -> Generator[Meetup]:
-        """Parse date text and create meetup items for each day."""
         self.logger.debug(f"Parsing dates: {date_text}, times: {time_texts}")
-
-        # Parse date - split into parts: day(s), month, year
-        # Format examples: "17.–18. října 2026", "23. května 2026", "19. dubna 2026"
-
-        # Try single date first
-        if single_date_match := re.match(r"(\d{1,2})\.\s+(\w+)\s+(\d{4})", date_text):
-            day = int(single_date_match.group(1))
-            month_name = single_date_match.group(2)
-            year = int(single_date_match.group(3))
-            month = self.parse_czech_month(month_name)
-
-            event_date = date(year, month, day)
-            hours = parse_hours(time_texts, [event_date])
-            yield self.create_meetup(
-                title, location, source_url, event_date, hours.get(event_date)
-            )
-            return
-
-        # Try date range (e.g., "17.–18. října 2026" or "9.–10. května 2026")
-        if range_match := re.match(
-            r"(\d{1,2})\.–(\d{1,2})\.\s+(\w+)\s+(\d{4})", date_text
-        ):
-            start_day = int(range_match.group(1))
-            end_day = int(range_match.group(2))
-            month_name = range_match.group(3)
-            year = int(range_match.group(4))
-            month = self.parse_czech_month(month_name)
-
-            # Create events for each day
-            days = [date(year, month, day) for day in range(start_day, end_day + 1)]
-            hours = parse_hours(time_texts, days)
-            for day_index, event_date in enumerate(days, start=1):
-                yield self.create_meetup(
-                    f"{title} ({day_index}. den)",
-                    location,
-                    source_url,
-                    event_date,
-                    hours.get(event_date),
-                )
-            return
-
-        raise ValueError(f"Could not parse date: {date_text}")
+        days = parse_days(date_text)
+        hours = parse_hours(time_texts, days)
+        for day_index, day in enumerate(days, start=1):
+            title = f"{city_title} ({day_index}. den)" if len(days) > 1 else city_title
+            yield self.create_meetup(title, location, response.url, day, hours.get(day))
 
     def create_meetup(
         self,
@@ -169,27 +135,6 @@ class Spider(BaseSpider):
             series_url="https://makerfaire.cz/",
         )
 
-    def parse_czech_month(self, month_name: str) -> int:
-        """Convert Czech month name to month number."""
-        months = {
-            "ledna": 1,
-            "února": 2,
-            "března": 3,
-            "dubna": 4,
-            "května": 5,
-            "června": 6,
-            "července": 7,
-            "srpna": 8,
-            "září": 9,
-            "října": 10,
-            "listopadu": 11,
-            "prosince": 12,
-        }
-        try:
-            return months[month_name.lower()]
-        except KeyError:
-            raise ValueError(f"Unsupported Czech month name: {month_name}")
-
 
 def parse_city_name(og_titles: list[str]) -> str:
     """
@@ -204,6 +149,23 @@ def parse_city_name(og_titles: list[str]) -> str:
     if len(city_names) != 1:
         raise UnexpectedDataError(f"Could not find city name in: {og_titles!r}")
     return city_names[0]
+
+
+def parse_days(date_text: str) -> list[date]:
+    """
+    Parse days of the event
+
+    The text is either a single day, e.g. "23. května 2026", or a range within
+    one month, e.g. "17.–18. října 2026".
+    """
+    match = DATE_RE.fullmatch(date_text.strip())
+    if not match or match[3] not in MONTHS:
+        raise UnexpectedDataError(f"Could not parse date: {date_text!r}")
+    first_day, last_day = int(match[1]), int(match[2] or match[1])
+    if first_day > last_day:
+        raise UnexpectedDataError(f"Invalid date range: {date_text!r}")
+    month, year = MONTHS[match[3]], int(match[4])
+    return [date(year, month, day) for day in range(first_day, last_day + 1)]
 
 
 def parse_hours(time_texts: list[str], days: list[date]) -> dict[date, HoursT]:
