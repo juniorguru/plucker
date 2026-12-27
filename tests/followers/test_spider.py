@@ -14,8 +14,10 @@ from jg.plucker.followers.spider import (
     is_login_redirect,
     parse_facebook_description,
     parse_instagram_description,
+    parse_linkedin_cards,
+    parse_linkedin_statistic,
 )
-from jg.plucker.scrapers import get_actor_settings
+from jg.plucker.scrapers import UnexpectedDataError, get_actor_settings
 from tests.utils import is_storable_on_apify
 
 
@@ -98,6 +100,7 @@ def test_spider_parse_mastodon():
         ("linkedin.html", "linkedin", 935),
         ("linkedin2.html", "linkedin", 935),
         ("linkedin_personal.html", "linkedin_personal", 4263),
+        ("linkedin_personal_list.html", "linkedin_personal", 4843),
     ],
 )
 def test_spider_parse_linkedin(filename: str, name: str, expected_count: int):
@@ -279,3 +282,59 @@ def test_parse_instagram_description_unknown():
 )
 def test_is_login_redirect(urls: list[str], expected: bool):
     assert is_login_redirect(urls) is expected
+
+
+def create_counter(
+    count: int = 123, interaction_type: str = "https://schema.org/FollowAction"
+) -> dict:
+    return {
+        "@type": "InteractionCounter",
+        "interactionType": interaction_type,
+        "userInteractionCount": count,
+    }
+
+
+@pytest.mark.parametrize(
+    "statistic, expected",
+    [
+        (create_counter(interaction_type="http://schema.org/FollowAction"), 123),
+        ([create_counter()], 123),
+        (create_counter(count=0), 0),
+    ],
+)
+def test_parse_linkedin_statistic(statistic: dict | list[dict], expected: int):
+    assert parse_linkedin_statistic(statistic) == expected
+
+
+@pytest.mark.parametrize(
+    "statistic",
+    [
+        [],
+        [create_counter(), create_counter()],
+        create_counter(interaction_type="https://schema.org/LikeAction"),
+        [create_counter(interaction_type="https://schema.org/LikeAction")],
+    ],
+)
+def test_parse_linkedin_statistic_unexpected(statistic: dict | list[dict]):
+    with pytest.raises(UnexpectedDataError, match="LinkedIn"):
+        parse_linkedin_statistic(statistic)
+
+
+@pytest.mark.parametrize(
+    "texts, expected",
+    [
+        (["\n", "  935 followers\n  ", "\n  935 followers\n"], 935),
+        (["\n", "  935 sledujících uživatelů\n  "], 935),
+        (["Tvořím junior.guru", "4,263 followers"], 4263),
+        (["10 let pomáhám juniorům", "4,263 followers"], 4263),
+        (["10 let pomáhám juniorům"], None),
+        ([], None),
+    ],
+)
+def test_parse_linkedin_cards(texts: list[str], expected: int | None):
+    assert parse_linkedin_cards(texts) == expected
+
+
+def test_parse_linkedin_cards_conflicting():
+    with pytest.raises(UnexpectedDataError, match="LinkedIn"):
+        parse_linkedin_cards(["935 followers", "4,263 followers"])
